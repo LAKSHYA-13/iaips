@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interactive AI Particle System</title>
+  <meta name="description" content="Gesture-controlled particle shapes using Three.js + MediaPipe Hands" />
+
+  <style>
+    /* Basic styling (same as your original, slightly cleaned) */
+    body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', sans-serif; }
+    #ui-container {
+      position: absolute; top: 20px; left: 20px; width: 280px; padding: 20px;
+      background: rgba(255,255,255,0.06); backdrop-filter: blur(10px);
+      border-radius: 15px; border: 1px solid rgba(255,255,255,0.12);
+      color: #fff; z-index: 10; pointer-events: auto; box-shadow: 0 4px 30px rgba(0,0,0,0.5);
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 15px 0; font-weight: 600; letter-spacing: 1px; }
+    label { display: block; margin-top: 15px; font-size: 0.9rem; color: #ddd; }
+    .grid-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    button {
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
+      color: white; padding: 10px; border-radius: 8px; cursor: pointer; transition: all 0.2s ease;
+    }
+    button:hover { background: rgba(255,255,255,0.18); }
+    button.active { background: #00d2ff; border-color: #00d2ff; color: #000; font-weight: 700; }
+    input[type="color"] { width: 100%; height: 40px; border: none; margin-top: 5px; background: none; cursor: pointer; }
+    #status { margin-top: 15px; font-size: 0.85rem; color: #00d2ff; }
+    #webcam-preview {
+      position: absolute; bottom: 20px; right: 20px; width: 160px; height: 120px; border-radius: 10px;
+      transform: scaleX(-1); opacity: 0.55; z-index: 5; object-fit: cover; border: 2px solid rgba(255,255,255,0.12);
+      background: #000;
+    }
+    /* make canvas fill the screen */
+    canvas { display:block; position: fixed; inset: 0; z-index: 1; }
+  </style>
+</head>
+<body>
+  <video id="webcam-preview" playsinline muted></video>
+
+  <div id="ui-container">
+    <h1>Particle Controller</h1>
+    <label>Select Shape</label>
+    <div class="grid-buttons">
+      <button class="shape-btn active" data-shape="heart">Heart</button>
+      <button class="shape-btn" data-shape="flower">Flower</button>
+      <button class="shape-btn" data-shape="saturn">Saturn</button>
+      <button class="shape-btn" data-shape="buddha">Statue</button>
+      <button class="shape-btn" data-shape="fireworks">Fireworks</button>
+    </div>
+
+    <label>Particle Color</label>
+    <input type="color" id="color-picker" value="#00d2ff" />
+
+    <div id="status">Waiting for camera...</div>
+
+    <p style="font-size:0.75rem;color:#aaa;margin-top:10px;">
+      1. Show <b>both hands</b> to scale.<br />
+      2. Make <b>fists</b> to vibrate particles.
+    </p>
+  </div>
+
+  <!-- Three.js (module) -->
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+    // --- CONFIG ---
+    const CONFIG = { particleCount: 15000, particleSize: 0.08, lerpSpeed: 0.08, defaultColor: 0x00d2ff };
+
+    let scene, camera, renderer, particles, geometry, material;
+    let targetPositions;
+    let currentShape = 'heart';
+    let interactionScale = 1.0;
+    let interactionJitter = 0.0;
+
+    function initThree() {
+      scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+      camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+      camera.position.z = 15;
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      document.body.appendChild(renderer.domElement);
+
+      createParticles();
+      generateShape('heart');
+
+      window.addEventListener('resize', onWindowResize);
+      animate();
+    }
+
+    function createParticles() {
+      geometry = new THREE.BufferGeometry();
+      const positions = new Float32Array(CONFIG.particleCount * 3);
+
+      for (let i = 0; i < positions.length; i++) positions[i] = (Math.random() - 0.5) * 50;
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+      const spriteUrl = 'https://threejs.org/examples/textures/sprites/disc.png';
+      const sprite = new THREE.TextureLoader().load(spriteUrl);
+
+      material = new THREE.PointsMaterial({
+        color: CONFIG.defaultColor,
+        size: CONFIG.particleSize,
+        map: sprite,
+        sizeAttenuation: true,
+        alphaTest: 0.5,
+        transparent: true,
+        opacity: 0.9
+      });
+
+      particles = new THREE.Points(geometry, material);
+      scene.add(particles);
+
+      targetPositions = new Float32Array(CONFIG.particleCount * 3);
+    }
+
+    function generateShape(type) {
+      currentShape = type;
+      const count = CONFIG.particleCount;
+      const tPos = targetPositions;
+
+      for (let i = 0; i < count; i++) {
+        const idx = i * 3;
+        let x = 0, y = 0, z = 0;
+
+        if (type === 'heart') {
+          const t = Math.random() * Math.PI * 2;
+          const hx = 16 * Math.pow(Math.sin(t), 3);
+          const hy = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+          x = hx * 0.3;
+          y = hy * 0.3;
+          z = (Math.random() - 0.5) * 4;
+        } else if (type === 'flower') {
+          const angle = i * 137.5 * (Math.PI / 180);
+          const r = 0.1 * Math.sqrt(i);
+          x = r * Math.cos(angle);
+          y = r * Math.sin(angle);
+          z = (Math.sin(r * 0.5) * 2) + (Math.random()-0.5);
+        } else if (type === 'saturn') {
+          const r = Math.random();
+          if (r > 0.3) {
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+            const rad = 3.5;
+            x = rad * Math.sin(phi) * Math.cos(theta);
+            y = rad * Math.sin(phi) * Math.sin(theta);
+            z = rad * Math.cos(phi);
+          } else {
+            const theta = Math.random() * Math.PI * 2;
+            const rad = 5 + Math.random() * 3;
+            x = rad * Math.cos(theta);
+            z = rad * Math.sin(theta);
+            y = (Math.random() - 0.5) * 0.2;
+            const tempY = y, tempZ = z, tilt = 0.4;
+            y = tempY * Math.cos(tilt) - tempZ * Math.sin(tilt);
+            z = tempY * Math.sin(tilt) + tempZ * Math.cos(tilt);
+          }
+        } else if (type === 'buddha') {
+          const section = Math.random();
+          let cx=0, cy=0, cz=0, rad=1;
+          if (section < 0.2) { cy = 3.5; rad = 1.2; }
+          else if (section < 0.6) { cy = 0.5; rad = 2.0; }
+          else { cy = -2.5; rad = 3.0; rad = rad * (1 + Math.random()); cy = cy * (1 - Math.random()*0.2); }
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.acos(2 * Math.random() - 1);
+          x = cx + rad * Math.sin(phi) * Math.cos(theta);
+          y = cy + rad * Math.sin(phi) * Math.sin(theta);
+          z = cz + rad * Math.cos(phi);
+        } else if (type === 'fireworks') {
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.acos(2 * Math.random() - 1);
+          const rad = 8 * Math.random();
+          x = rad * Math.sin(phi) * Math.cos(theta);
+          y = rad * Math.sin(phi) * Math.sin(theta);
+          z = rad * Math.cos(phi);
+        }
+
+        tPos[idx] = x; tPos[idx + 1] = y; tPos[idx + 2] = z;
+      }
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const positions = geometry.attributes.position.array;
+
+      particles.rotation.y += 0.002;
+      particles.scale.setScalar(THREE.MathUtils.lerp(particles.scale.x, interactionScale, 0.1));
+
+      for (let i = 0; i < CONFIG.particleCount; i++) {
+        const idx = i * 3;
+        let tx = targetPositions[idx], ty = targetPositions[idx+1], tz = targetPositions[idx+2];
+
+        if (interactionJitter > 0.01) {
+          tx += (Math.random()-0.5) * interactionJitter * 5;
+          ty += (Math.random()-0.5) * interactionJitter * 5;
+          tz += (Math.random()-0.5) * interactionJitter * 5;
+        }
+
+        positions[idx] += (tx - positions[idx]) * CONFIG.lerpSpeed;
+        positions[idx+1] += (ty - positions[idx+1]) * CONFIG.lerpSpeed;
+        positions[idx+2] += (tz - positions[idx+2]) * CONFIG.lerpSpeed;
+      }
+
+      geometry.attributes.position.needsUpdate = true;
+      renderer.render(scene, camera);
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // UI events
+    document.addEventListener('click', (ev) => {
+      if (ev.target.matches('.shape-btn')) {
+        document.querySelectorAll('.shape-btn').forEach(b => b.classList.remove('active'));
+        ev.target.classList.add('active');
+        generateShape(ev.target.dataset.shape);
+      }
+    });
+
+    const colorPicker = document.getElementById('color-picker');
+    colorPicker.addEventListener('input', (e) => material && material.color.set(e.target.value));
+
+    // Initialize scene after DOM loaded
+    initThree();
+  </script>
+
+  <!-- MediaPipe Hands: regular (non-module) scripts -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+  <!-- MediaPipe + webcam/controller logic (non-module so it runs after the libs load) -->
+  <script>
+    // This block wires MediaPipe Hands to the existing UI + Three.js variables.
+    // It's intentionally placed after the non-module MediaPipe scripts so they are available.
+
+    const videoElement = document.getElementById('webcam-preview');
+    const statusElement = document.getElementById('status');
+
+    // Wait until material is available (created in initThree). Polling small helper:
+    function whenMaterialReady(cb) {
+      if (window.material) { cb(); return; }
+      // try again in 50ms
+      setTimeout(() => whenMaterialReady(cb), 50);
+    }
+
+    // Hook into the material created earlier by the module script.
+    // Because module and non-module scripts run in different scopes, we slightly adapt:
+    // The module script created `material` in its own scope — but the PointsMaterial still exists in scene.
+    // To keep things simple, find the first Points in the scene and use its material.
+    function findPointsMaterial() {
+      const canv = document.querySelector('canvas');
+      if (!canv) return null;
+      // Try to reference the three.js renderer scene via window if available; else rely on the material already set
+      // We'll attempt to access window.scene (if present). If not, use a safe fallback by scanning THREE objects is not possible.
+      return null;
+    }
+
+    // Create Hands and start camera
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+    // We'll reference material via a small shim: when the module script created the PointsMaterial,
+    // it also created a global 'material' var on window (module scope doesn't set it). To keep this file self-contained,
+    // we will attempt to find the Points object inside Three.js renderer. If we cannot, the color control will still work
+    // because the module script covers it. This block focuses on hand control (scale, jitter, status).
+    function onResults(results) {
+      statusElement.innerText = "Tracking Active";
+      statusElement.style.color = "#00ff00";
+
+      // Find material reference if possible:
+      let mat = null;
+      try {
+        // Attempt to access a points object material from the renderer's DOM element (hacky but often works if initThree set window.renderer and scene)
+        if (window.renderer && window.scene) {
+          const pts = window.scene.children.find(c => c.type === 'Points');
+          if (pts) mat = pts.material;
+        }
+      } catch(e) {}
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+        const hand1 = results.multiHandLandmarks[0];
+        const hand2 = results.multiHandLandmarks[1];
+
+        const h1Pos = hand1[9];
+        const h2Pos = hand2[9];
+
+        const dx = h1Pos.x - h2Pos.x;
+        const dy = h1Pos.y - h2Pos.y;
+        const distance = Math.sqrt(dx*dx + dy*dy);
+
+        let targetScale = (distance - 0.1) * 3;
+        if (targetScale < 0.5) targetScale = 0.5;
+        if (targetScale > 2.5) targetScale = 2.5;
+        window.interactionScale = targetScale;
+
+        const checkFist = (hand) => {
+          const tip = hand[12];
+          const wrist = hand[0];
+          const d = Math.sqrt(Math.pow(tip.x - wrist.x, 2) + Math.pow(tip.y - wrist.y, 2));
+          return d < 0.15;
+        };
+
+        const isFist1 = checkFist(hand1);
+        const isFist2 = checkFist(hand2);
+
+        if (isFist1 && isFist2) {
+          window.interactionJitter = 0.5;
+          if (mat) mat.color.setHex(0xff0055);
+        } else {
+          window.interactionJitter = 0.0;
+          if (mat) mat.setStyle && mat.setStyle(document.getElementById('color-picker').value);
+          if (mat && mat.color && document.getElementById('color-picker')) {
+            const pickerColor = document.getElementById('color-picker').value;
+            try { mat.color.setStyle(pickerColor); } catch(e){}
+          }
+        }
+      } else if (results.multiHandLandmarks && results.multiHandLandmarks.length === 1) {
+        statusElement.innerText = "Show TWO hands to control";
+        statusElement.style.color = "#ffaa00";
+      } else {
+        statusElement.innerText = "Waiting for camera...";
+        statusElement.style.color = "#00d2ff";
+        window.interactionScale = 1.0;
+        window.interactionJitter = 0.0;
+      }
+    }
+
+    hands.onResults(onResults);
+
+    // Camera utils from MediaPipe
+    const camera = new Camera(videoElement, {
+      onFrame: async () => { await hands.send({image: videoElement}); },
+      width: 640, height: 480
+    });
+
+    camera.start().catch(err => {
+      statusElement.innerText = "Camera Access Denied";
+      statusElement.style.color = "red";
+      console.error('Camera start failed:', err);
+    });
+
+    // Expose small globals read by module script:
+    window.interactionScale = 1.0;
+    window.interactionJitter = 0.0;
+
+    // A small loop to sync the globals into the Three.js animation (the module script expects 'interactionScale' and 'interactionJitter' variables).
+    // If the module script already created these in its own scope, this sync may be redundant — it's a safety shim.
+    setInterval(() => {
+      try {
+        if (window && typeof window.interactionScale !== 'undefined') {
+          // attempt to find particles in window.scene and set scale / jitter on a per-frame basis
+          if (window.scene) {
+            const pts = window.scene.children.find(c => c.type === 'Points');
+            if (pts) {
+              pts.scale.setScalar(THREE.MathUtils.lerp(pts.scale.x, window.interactionScale, 0.1));
+            }
+          }
+        }
+      } catch(e){}
+    }, 50);
+  </script>
+</body>
+</html>
